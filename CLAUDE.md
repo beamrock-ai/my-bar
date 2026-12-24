@@ -81,7 +81,7 @@
   - **`액세사리메타` 탭**(gid 1182531156, ↔`hobby.accessory`): 분류·품목명·브랜드·상태·가격·구매처·설명·사진URL·비고. **`액세사리시세` 탭**(gid 1945063728, ↔`hobby.accessory_price` accessory_id FK·shop·price·observed_on·spec·url·memo): 분류·품목명·판매점·가격·기준일자·규격·링크·비고. 2026-07-16 DB→시트 1회 채움(액세서리 8종 AI 자동분류 생성 + 참고시세 5건). 마이그레이션 `20260716000000_...sql`.
   - **webapp→시트(push)**: 모든 변경 API(whisky·purchase·wishlist·recommendation·price-observation POST/DELETE) 처리 후 `pushMirrorSafe()`로 DB 전체를 시트에 즉시 미러.
   - **시트→webapp(pull)**: `GET /api/whisky`(페이지 로드)마다 `pullAdd()`로 시트에 수동추가된 위스키명(한/영)을 DB에 추가(부족 언어 자동변환).
-  - **삭제 미러**: `POST /api/whisky/sync`(=fullSync: pullAdd+deleteMirror+pushMirror)가 시트에서 지운 행을 DB에서도 삭제(빈 시트 가드: 전체비움으론 삭제 안 함). `/whisky`의 `🔄 시트 동기화` 버튼 + **systemd 타이머 `my-bar-whisky-sync.timer`(10분 주기)**가 호출.
+  - **삭제 미러**: `POST /api/whisky/sync`(=fullSync: pullAdd+deleteMirror+pushMirror)가 시트에서 지운 행을 DB에서도 삭제(빈 시트 가드: 전체비움으론 삭제 안 함). `/whisky`의 `🔄 시트 동기화` 버튼으로만 호출(옛 10분 타이머 `my-bar-whisky-sync.timer`는 vm04에서 **복구 안 함**, 2026-12-24 사용자 결정).
   - 시트 컬럼(A~O, 2026-07-13 맨 앞에 주종 추가): **주종(A, 드롭다운=LIQUORS 14종, ↔`whisky.liquor`)**·한글명(B)·영문명(C)·**카테고리(D, 드롭다운:구매완료/지인선물/구매희망/지인추천/전문가추천)**·구매일자·구매상점·구매금액·구매횟수·**최저가(시점·상점)**·평균가·**최고가(시점·상점)**·추천인·추천이유·사진URL·비고. 컬럼 이동 대비 `ensureMetaDropdowns`가 A~O 검증 초기화 후 주종(A)·카테고리(D) 드롭다운 재적용. pullAdd는 A열 주종을 `liquor`로 반영(양방향). 구매 일자/상점/금액은 **분리 컬럼(필터용)**·위스키당 최근 1건 표시(구매횟수로 총계). 최저/평균/최고가는 **구매가격+시세(price_observation) 합산**으로 계산(뷰 `whisky_stats`, 1건이라도 있으면 산출), 최저/최고는 해당 데이터의 시점·상점 병기. 카테고리는 단일값=우선순위 대표(구매완료>구매희망>지인추천>전문가추천), Sheets API `setDataValidation`으로 C열 드롭다운(fullSync마다 재적용, `ensureCategoryDropdown`). 최저/최고가=해당 price_observation 관측 시점·상점 병기. 파생값은 DB→시트 단방향. 위스키명 리네임 금지.
 
 ## 순위(랭킹) `/ranking` (2026-07-13)
@@ -104,7 +104,7 @@
 
 - 판매점·일자별 주류 시세 메뉴. **아키텍처 원칙(2026-07-17): webapp 조회 = DB(`hobby.liquor_price`), 구글시트[주류시세]는 DB의 소스(입력원)**. 앱은 시트를 직접 읽지 않음.
   - **조회**: `GET /api/prices` → `getPricesFromDB()`(liquor_price 읽기). `/prices` 페이지 로드·필터·정렬 모두 DB 기준.
-  - **동기화(소스→DB)**: `POST /api/prices/sync` → `syncPricesToDB()`(구글시트 `readPriceSheet` 파싱 → liquor_price delete-all+insert). 트리거: `/prices` 헤더 **[🔄 시트 동기화]** 버튼 + **10분 타이머 `my-bar-whisky-sync.service`**(주류메타 sync에 이어 prices/sync도 호출).
+  - **동기화(소스→DB)**: `POST /api/prices/sync` → `syncPricesToDB()`(구글시트 `readPriceSheet` 파싱 → liquor_price delete-all+insert). 트리거: `/prices` 헤더 **[🔄 시트 동기화]** 버튼만(옛 10분 타이머는 vm04에서 복구 안 함, 2026-12-24 사용자 결정).
   - **카탈로그**(`getCatalog`, 등록 선택용)도 DB 기준. 신규 주류 등록 시엔 시트 append + `liquor_price` 직접 insert(즉시 조회 반영).
   - `hobby.liquor_price`: FK 없는 name 키 테이블(위스키 마스터에 없는 카발란·쿠일라·맥캘란 등도 수용). 마이그레이션 `20260716010000_liquor_price.sql`. (구 `/api/price-sheet`는 제거됨)
 - UI: 주류명 콤보박스(datalist) 검색 + 필터(주종·분류·판매점·피트) + **정렬 토글(가격/이름/일자/시세수, 같은 키 재클릭 시 오름↔내림, 기본 가격 오름차순)**. 각 행 우측에 **시세수**(그 한글명의 관측 행 수 = 일자별 가격/시세변동 개수, `cntByName`=filteredAll 기준) 숫자 표시. **목록은 한글명 기준 1건씩만**(필터 적용 후 → 한글명별 최신 기준일자·동일자면 최저가 대표 → 정렬). 카운트 "N종·전체 M건".
