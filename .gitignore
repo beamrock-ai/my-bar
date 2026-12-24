@@ -59,3 +59,7 @@ env.production
 
 # python cache
 __pycache__/
+
+# python (서버 예약 작업용)
+/.venv
+__pycache__/

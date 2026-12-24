@@ -5,9 +5,12 @@
 top_product_id(품목ID) 기준 dedup 후 시트에 기록. (SSR은 1페이지만 → 키워드 폭으로 커버)
 개인용·저빈도. python3 scripts/dailyshot_collect_whisky.py
 """
-import re, json, os, time, urllib.request, urllib.parse
+import re, json, os, sys, time, urllib.request, urllib.parse
 
-ENV = '/home/beamrock/claude-code-beamrock/projects/my-bar/deploy/vm01/env.production'
+# 설정은 환경변수(systemd EnvironmentFile) 우선, 없으면 이 파일에서 읽는다
+ENV = os.environ.get('MYBAR_ENV_FILE', '/etc/my-apps/my-bar.env')
+MAX_FAIL_RATIO = 0.2   # 검색 실패가 이 비율을 넘으면 시트를 건드리지 않고 중단
+MIN_KEEP_RATIO = 0.7   # 수집 품목이 기존 시트의 이 비율보다 적으면 중단(차단·구조 변경 의심)
 UA = 'Mozilla/5.0 (Linux; Android 12) Mobile Safari'
 HEADER = ['품목ID', '상품명', '서브카테고리', '대표가(최저)', '리뷰수', 'URL']
 EXCLUDE = ('코스터', '글라스', '디캔터', '노징 글라스', '잔 세트', '전용잔')  # 액세서리 노이즈 제외
@@ -49,6 +52,9 @@ KEYWORDS = [
 
 
 def load_env():
+    keys = ('HOBBY_WHISKY_SHEET_ID', 'GOOGLE_SA_KEY_PATH')
+    if all(os.environ.get(k) for k in keys):
+        return {k: os.environ[k] for k in keys}
     e = {}
     for line in open(ENV):
         line = line.strip()
@@ -67,11 +73,12 @@ def search(kw):
 
 def main():
     products = {}  # top_product_id -> dict
+    failed = 0
     for i, kw in enumerate(KEYWORDS, 1):
         try:
             res = search(kw)
         except Exception as e:
-            print(f"  [{i}/{len(KEYWORDS)}] {kw}: 실패 {e}"); continue
+            print(f"  [{i}/{len(KEYWORDS)}] {kw}: 실패 {e}"); failed += 1; continue
         added = 0
         for x in res:
             if x.get('category') != '위스키':
@@ -96,19 +103,24 @@ def main():
 
     rows = [[pid, p['name'], p['sub'], p['price'] or '', p['review'], f'https://dailyshot.co/m/item/{pid}']
             for pid, p in sorted(products.items(), key=lambda kv: kv[1]['name'])]
-    print(f"\n총 위스키 품목: {len(rows)}개 → '데일리샷메타' 탭 기록")
+    print(f"\n총 위스키 품목: {len(rows)}개 (검색 실패 {failed}/{len(KEYWORDS)})")
+    if failed > len(KEYWORDS) * MAX_FAIL_RATIO:
+        sys.exit('중단: 검색 실패가 너무 많음 → 시트는 그대로 둠')
 
     env = load_env()
     sid = env['HOBBY_WHISKY_SHEET_ID']; sa = env['GOOGLE_SA_KEY_PATH']
-    if not os.path.isabs(sa):
-        sa = os.path.join('/home/beamrock/claude-code-beamrock/projects/my-bar', sa)
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
     creds = service_account.Credentials.from_service_account_file(sa, scopes=['https://www.googleapis.com/auth/spreadsheets'])
     svc = build('sheets', 'v4', credentials=creds)
-    svc.spreadsheets().values().clear(spreadsheetId=sid, range='데일리샷메타!A1:Z100000').execute()
-    svc.spreadsheets().values().update(spreadsheetId=sid, range='데일리샷메타!A1', valueInputOption='RAW',
-                                       body={'values': [HEADER] + rows}).execute()
+    values = svc.spreadsheets().values()
+    old = len(values.get(spreadsheetId=sid, range='데일리샷메타!A2:A').execute().get('values', []))
+    if len(rows) < old * MIN_KEEP_RATIO:
+        sys.exit(f'중단: 수집 {len(rows)}개 < 기존 {old}개의 {MIN_KEEP_RATIO:.0%} → 시트는 그대로 둠')
+    # 비우고 쓰지 않고 한 번에 덮어쓴다(줄어든 만큼은 빈 행으로) → 중간에 실패해도 탭이 비지 않음
+    blank = [[''] * len(HEADER)] * max(0, old - len(rows))
+    values.update(spreadsheetId=sid, range='데일리샷메타!A1', valueInputOption='RAW',
+                  body={'values': [HEADER] + rows + blank}).execute()
     print(f"완료: 헤더 + {len(rows)}행 기록")
 
 
